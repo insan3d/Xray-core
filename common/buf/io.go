@@ -8,6 +8,7 @@ import (
 	"syscall"
 	"time"
 
+	activity "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/features/stats"
 	"github.com/xtls/xray-core/transport/internet/stat"
@@ -29,6 +30,7 @@ type TimeoutReader interface {
 }
 
 type TimeoutWrapperReader struct {
+	Activity *activity.Activity
 	Reader
 	stats.Counter
 	mb   MultiBuffer
@@ -55,10 +57,13 @@ func (r *TimeoutWrapperReader) ReadMultiBuffer() (MultiBuffer, error) {
 func (r *TimeoutWrapperReader) ReadMultiBufferTimeout(duration time.Duration) (MultiBuffer, error) {
 	if r.done == nil {
 		r.done = make(chan struct{})
-		go func() {
+		if !r.Activity.Go(func() {
 			r.mb, r.err = r.Reader.ReadMultiBuffer()
 			close(r.done)
-		}()
+		}) {
+			r.done = nil
+			return nil, io.ErrClosedPipe
+		}
 	}
 	timeout := make(chan struct{})
 	go func() {

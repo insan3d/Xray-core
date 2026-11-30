@@ -8,6 +8,7 @@ import (
 
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
+	activity "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/common/net"
@@ -194,7 +195,7 @@ func WrapLink(ctx context.Context, policyManager policy.Manager, statsManager st
 		user = sessionInbound.User
 	}
 
-	link.Reader = &buf.TimeoutWrapperReader{Reader: link.Reader}
+	link.Reader = &buf.TimeoutWrapperReader{Reader: link.Reader, Activity: activity.ActivityFromContext(ctx)}
 
 	if user != nil && len(user.Email) > 0 {
 		p := policyManager.ForLevel(user.Level)
@@ -265,6 +266,10 @@ func (d *DefaultDispatcher) shouldOverride(ctx context.Context, result SniffResu
 
 // Dispatch implements routing.Dispatcher.
 func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destination) (*transport.Link, error) {
+	a := activity.ActivityFromContext(ctx)
+	if a != nil && a.Revoked.Err() != nil {
+		return nil, context.Canceled
+	}
 	if !destination.IsValid() {
 		panic("Dispatcher: Invalid destination.")
 	}
@@ -284,10 +289,27 @@ func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destin
 
 	sniffingRequest := content.SniffingRequest
 	inbound, outbound := d.getLink(ctx)
-	if !sniffingRequest.Enabled {
-		go d.routedDispatch(ctx, outbound, destination)
-	} else {
-		go func() {
+	var stop func() bool
+	var cancel context.CancelFunc
+	if a != nil {
+		if session.TimeoutOnlyFromContext(ctx) {
+			// XUDP may survive its mux carrier, but never an explicit credential revoke.
+			ctx = session.ContextWithTimeoutOnly(context.WithoutCancel(ctx), false)
+		}
+		ctx, cancel = context.WithCancel(ctx)
+		outboundReader := outbound.Reader
+		stop = context.AfterFunc(a.Revoked, func() {
+			cancel()
+			common.Interrupt(inbound.Reader)
+			common.Interrupt(outboundReader)
+		})
+	}
+	a.Go(func() {
+		if stop != nil {
+			defer stop()
+			defer cancel()
+		}
+		if sniffingRequest.Enabled {
 			cReader := &cachedReader{
 				reader: outbound.Reader.(*pipe.Reader),
 			}
@@ -314,9 +336,9 @@ func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destin
 					ob.Target = destination
 				}
 			}
-			d.routedDispatch(ctx, outbound, destination)
-		}()
-	}
+		}
+		d.routedDispatch(ctx, outbound, destination)
+	})
 	return inbound, nil
 }
 

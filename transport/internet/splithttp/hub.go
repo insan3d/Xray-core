@@ -407,6 +407,7 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 }
 
 type httpServerConn struct {
+	closeOnce sync.Once
 	sync.Mutex
 	*done.Instance
 	io.Reader // no need to Close request.Body
@@ -427,9 +428,17 @@ func (c *httpServerConn) Write(b []byte) (int, error) {
 }
 
 func (c *httpServerConn) Close() error {
-	c.Lock()
-	defer c.Unlock()
-	return c.Instance.Close()
+	c.closeOnce.Do(func() {
+		if !c.TryLock() {
+			// A peer can leave this stream's flow-control window exhausted forever.
+			// HTTP/2 and HTTP/3 apply this deadline to this response stream.
+			http.NewResponseController(c.ResponseWriter).SetWriteDeadline(time.Now())
+			c.Lock()
+		}
+		defer c.Unlock()
+		c.Instance.Close()
+	})
+	return nil
 }
 
 type Listener struct {

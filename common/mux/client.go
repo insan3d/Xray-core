@@ -9,6 +9,7 @@ import (
 
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
+	activity "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
@@ -319,10 +320,14 @@ func (m *ClientWorker) Dispatch(ctx context.Context, link *transport.Link) bool 
 	if s == nil {
 		return false
 	}
-	go fetchInput(ctx, s, m.link.Writer)
-	if _, ok := link.Reader.(*pipe.Reader); !ok {
+	a := activity.ActivityFromContext(ctx)
+	a.Go(func() { fetchInput(ctx, s, m.link.Writer) })
+	if _, ok := link.Reader.(*pipe.Reader); !ok || a != nil {
 		select {
 		case <-ctx.Done():
+			if a != nil {
+				s.Close(false)
+			}
 		case <-s.done.Wait():
 		}
 	}

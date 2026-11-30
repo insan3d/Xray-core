@@ -13,7 +13,13 @@ type Reader struct {
 
 // ReadMultiBuffer implements buf.Reader.
 func (r *Reader) ReadMultiBuffer() (buf.MultiBuffer, error) {
-	return r.pipe.ReadMultiBuffer()
+	return r.pipe.readMultiBufferUntil(nil)
+}
+
+// ReadMultiBufferUntil lets a detached XUDP session release its reader without
+// closing the underlying association that another carrier can resume.
+func (r *Reader) ReadMultiBufferUntil(stop <-chan struct{}) (buf.MultiBuffer, error) {
+	return r.pipe.readMultiBufferUntil(stop)
 }
 
 // ReadMultiBufferTimeout reads content from a pipe within the given duration, or returns buf.ErrTimeout otherwise.

@@ -1,6 +1,7 @@
 package vless
 
 import (
+	"crypto/sha256"
 	"strings"
 	"sync"
 
@@ -39,7 +40,13 @@ func (v *MemoryValidator) Add(u *protocol.MemoryUser) error {
 			return errors.New("User ", u.Email, " already exists.")
 		}
 	}
-	v.users.Store(ProcessUUID(u.Account.(*MemoryAccount).ID.UUID()), u)
+	_, loaded := v.users.LoadOrStore(ProcessUUID(u.Account.(*MemoryAccount).ID.UUID()), u)
+	if loaded {
+		if u.Email != "" {
+			v.email.CompareAndDelete(strings.ToLower(u.Email), u)
+		}
+		return errors.New("wire-equivalent VLESS user already exists")
+	}
 	return nil
 }
 
@@ -54,7 +61,7 @@ func (v *MemoryValidator) Del(e string) error {
 		return errors.New("User ", e, " not found.")
 	}
 	v.email.Delete(le)
-	v.users.Delete(ProcessUUID(u.(*protocol.MemoryUser).Account.(*MemoryAccount).ID.UUID()))
+	v.users.CompareAndDelete(ProcessUUID(u.(*protocol.MemoryUser).Account.(*MemoryAccount).ID.UUID()), u)
 	return nil
 }
 
@@ -65,6 +72,25 @@ func (v *MemoryValidator) Get(id uuid.UUID) *protocol.MemoryUser {
 		return u.(*protocol.MemoryUser)
 	}
 	return nil
+}
+
+// WireFingerprint hashes the canonical UUID that is actually authenticated.
+func WireFingerprint(id uuid.UUID) [sha256.Size]byte {
+	wire := uuid.UUID(ProcessUUID(id))
+	return sha256.Sum256([]byte(wire.String()))
+}
+
+// FindWireFingerprint includes anonymous users, which GetAll omits.
+func (v *MemoryValidator) FindWireFingerprint(digest [sha256.Size]byte) *protocol.MemoryUser {
+	var match *protocol.MemoryUser
+	v.users.Range(func(key, value any) bool {
+		if WireFingerprint(uuid.UUID(key.([16]byte))) == digest {
+			match = value.(*protocol.MemoryUser)
+			return false
+		}
+		return true
+	})
+	return match
 }
 
 // Get a VLESS user with email, nil if user doesn't exist.

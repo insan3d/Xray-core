@@ -3,6 +3,7 @@ package task
 import (
 	"context"
 
+	activity "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/signal/semaphore"
 )
 
@@ -24,8 +25,8 @@ func Run(ctx context.Context, tasks ...func() error) error {
 
 	for _, task := range tasks {
 		<-s.Wait()
-		go func(f func() error) {
-			err := f()
+		if !activity.ActivityFromContext(ctx).Go(func() {
+			err := task()
 			if err == nil {
 				s.Signal()
 				return
@@ -35,7 +36,9 @@ func Run(ctx context.Context, tasks ...func() error) error {
 			case done <- err:
 			default:
 			}
-		}(task)
+		}) {
+			return context.Canceled
+		}
 	}
 
 	/*

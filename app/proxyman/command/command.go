@@ -64,6 +64,21 @@ func (op *RemoveUserOperation) ApplyInbound(ctx context.Context, handler inbound
 	return um.RemoveUser(ctx, op.Email)
 }
 
+// ApplyInbound implements InboundOperation for credential-specific revocation.
+func (op *RemoveUserAndDrainOperation) ApplyInbound(ctx context.Context, handler inbound.Handler) error {
+	p, err := getInbound(handler)
+	if err != nil {
+		return err
+	}
+	drainer, ok := p.(interface {
+		RemoveUserAndDrain(context.Context, string, string, string) error
+	})
+	if !ok {
+		return errors.New("inbound does not support credential drain")
+	}
+	return drainer.RemoveUserAndDrain(ctx, op.Email, op.Fingerprint, op.WireFingerprint)
+}
+
 type handlerServer struct {
 	s   *core.Instance
 	ihm inbound.Manager

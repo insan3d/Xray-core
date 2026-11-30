@@ -7,6 +7,7 @@ import (
 
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
+	activity "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/common/net"
@@ -103,14 +104,28 @@ func NewServerWorker(ctx context.Context, d routing.Dispatcher, link *transport.
 	if inbound := session.InboundFromContext(ctx); inbound != nil {
 		inbound.CanSpliceCopy = 3
 	}
-	go worker.run(ctx)
-	go worker.monitor()
+	a := activity.ActivityFromContext(ctx)
+	a.Go(func() { worker.run(ctx) })
+	a.Go(worker.monitor)
 	return worker, nil
+}
+
+type detachableReader struct {
+	reader *pipe.Reader
+	stop   <-chan struct{}
+}
+
+func (r detachableReader) ReadMultiBuffer() (buf.MultiBuffer, error) {
+	return r.reader.ReadMultiBufferUntil(r.stop)
 }
 
 func handle(ctx context.Context, s *Session, output buf.Writer) {
 	writer := NewResponseWriter(s.ID, output, s.transferType)
-	if err := buf.Copy(s.input, writer); err != nil {
+	input := s.input
+	if s.detach != nil {
+		input = detachableReader{s.input.(*pipe.Reader), s.detach}
+	}
+	if err := buf.Copy(input, writer); err != nil {
 		errors.LogInfoInner(ctx, err, "session ", s.ID, " ends.")
 		writer.hasError = true
 	}
@@ -197,11 +212,15 @@ func (w *ServerWorker) handleStatusNew(ctx context.Context, meta *FrameMetadata,
 		if err != nil {
 			return err
 		}
+		key := xudpKey{id: meta.GlobalID}
+		if activity.ActivityFromContext(ctx) != nil {
+			key.user = session.InboundFromContext(ctx).User
+		}
 		XUDPManager.Lock()
-		x := XUDPManager.Map[meta.GlobalID]
+		x := XUDPManager.Map[key]
 		if x == nil {
 			x = &XUDP{GlobalID: meta.GlobalID}
-			XUDPManager.Map[meta.GlobalID] = x
+			XUDPManager.Map[key] = x
 			XUDPManager.Unlock()
 		} else {
 			if x.Status == Initializing { // nearly impossible
@@ -232,7 +251,7 @@ func (w *ServerWorker) handleStatusNew(ctx context.Context, meta *FrameMetadata,
 			link, err := w.dispatcher.Dispatch(ctx, meta.Target)
 			if err != nil {
 				XUDPManager.Lock()
-				delete(XUDPManager.Map, x.GlobalID)
+				delete(XUDPManager.Map, key)
 				XUDPManager.Unlock()
 				err = errors.New("XUDP new ", meta.GlobalID).Base(errors.New("failed to dispatch request to ", meta.Target).Base(err))
 				return err // it will break the whole Mux connection
@@ -252,12 +271,30 @@ func (w *ServerWorker) handleStatusNew(ctx context.Context, meta *FrameMetadata,
 			transferType: protocol.TransferTypePacket,
 			XUDP:         x,
 		}
-		x.Status = Active
-		if !w.sessionManager.Add(x.Mux) {
-			x.Mux.Close(false)
+		current := x.Mux
+		if key.user != nil {
+			current.detach = make(chan struct{})
+		}
+		added := w.sessionManager.Add(current)
+		if !added {
+			current.Close(false)
+		}
+		// Publish only after the carrier owns the new session. Its monitor may
+		// have closed the session concurrently with this initialization.
+		w.sessionManager.RLock()
+		XUDPManager.Lock()
+		if current.closed {
+			x.Status = Expiring
+			x.Expire = time.Now().Add(time.Minute)
+		} else {
+			x.Status = Active
+		}
+		XUDPManager.Unlock()
+		w.sessionManager.RUnlock()
+		if !added {
 			return errors.New("failed to add new session")
 		}
-		go handle(ctx, x.Mux, w.link.Writer)
+		activity.ActivityFromContext(ctx).Go(func() { handle(ctx, current, w.link.Writer) })
 		return nil
 	}
 
@@ -282,7 +319,7 @@ func (w *ServerWorker) handleStatusNew(ctx context.Context, meta *FrameMetadata,
 		s.Close(false)
 		return errors.New("failed to add new session")
 	}
-	go handle(ctx, s, w.link.Writer)
+	activity.ActivityFromContext(ctx).Go(func() { handle(ctx, s, w.link.Writer) })
 	if !meta.Option.Has(OptionData) {
 		return nil
 	}

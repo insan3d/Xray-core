@@ -8,6 +8,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/xtls/xray-core/app/dispatcher"
@@ -72,6 +73,10 @@ func init() {
 
 // Handler is an inbound connection handler that handles messages in VLess protocol.
 type Handler struct {
+	usersMu                sync.Mutex
+	active                 map[credential]map[*activeFlow]struct{}
+	history                map[credential]credentialRecord
+	retiredWire            map[[32]byte]struct{}
 	inboundHandlerManager  feature_inbound.Manager
 	policyManager          policy.Manager
 	stats                  stats.Manager
@@ -236,13 +241,27 @@ func (h *Handler) Close() error {
 
 // AddUser implements proxy.UserManager.AddUser().
 func (h *Handler) AddUser(ctx context.Context, u *protocol.MemoryUser) error {
+	h.usersMu.Lock()
+	defer h.usersMu.Unlock()
+	if _, retired := h.retiredWire[userWire(u)]; retired || h.history[credentialOf(u)].retired {
+		return errors.New("credential has been retired")
+	}
 	return h.validator.Add(u)
 }
 
 // RemoveUser implements proxy.UserManager.RemoveUser().
 func (h *Handler) RemoveUser(ctx context.Context, e string) error {
-	h.RemoveReverse(h.validator.GetByEmail(e))
-	return h.validator.Del(e)
+	h.usersMu.Lock()
+	defer h.usersMu.Unlock()
+	u := h.validator.GetByEmail(e)
+	h.RemoveReverse(u)
+	if err := h.validator.Del(e); err != nil {
+		return err
+	}
+	if u != nil {
+		h.remember(credentialOf(u), credentialRecord{wire: userWire(u)})
+	}
+	return nil
 }
 
 // GetUser implements proxy.UserManager.GetUser().
@@ -525,6 +544,11 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 	if err := connection.SetReadDeadline(time.Time{}); err != nil {
 		errors.LogWarningInner(ctx, err, "unable to set back read deadline")
 	}
+	ctx, finish, err := h.admit(ctx, request.User, connection)
+	if err != nil {
+		return err
+	}
+	defer finish()
 	errors.LogInfo(ctx, "received request for ", request.Destination())
 
 	inbound := session.InboundFromContext(ctx)

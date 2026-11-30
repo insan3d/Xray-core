@@ -165,6 +165,7 @@ type Session struct {
 	closed       bool
 	done         *done.Instance
 	XUDP         *XUDP
+	detach       chan struct{}
 }
 
 // Close closes all resources associated with this session.
@@ -187,12 +188,16 @@ func (s *Session) Close(locked bool) error {
 	} else {
 		// Stop existing handle(), then trigger writer.Close().
 		// Note that s.output may be dispatcher.SizeStatWriter.
-		s.input.(*pipe.Reader).ReturnAnError(io.EOF)
-		runtime.Gosched()
-		// If the error set by ReturnAnError still exists, clear it.
-		s.input.(*pipe.Reader).Recover()
+		if s.detach != nil {
+			close(s.detach)
+		} else {
+			s.input.(*pipe.Reader).ReturnAnError(io.EOF)
+			runtime.Gosched()
+			// If the error set by ReturnAnError still exists, clear it.
+			s.input.(*pipe.Reader).Recover()
+		}
 		XUDPManager.Lock()
-		if s.XUDP.Status == Active {
+		if s.XUDP.Status == Active && s.XUDP.Mux == s {
 			s.XUDP.Expire = time.Now().Add(time.Minute)
 			s.XUDP.Status = Expiring
 			errors.LogDebug(context.Background(), "XUDP put ", s.XUDP.GlobalID)
@@ -217,6 +222,23 @@ const (
 	Expiring     = 2
 )
 
+// A drain-enabled inbound's authenticated MemoryUser is private to its handler
+// and credential incarnation. Other protocols retain the global key.
+type xudpKey struct {
+	id   [8]byte
+	user *protocol.MemoryUser
+}
+
+func ForgetUserXUDP(user *protocol.MemoryUser) {
+	XUDPManager.Lock()
+	defer XUDPManager.Unlock()
+	for key := range XUDPManager.Map {
+		if key.user == user && XUDPManager.Map[key].Status == Expiring {
+			delete(XUDPManager.Map, key)
+		}
+	}
+}
+
 type XUDP struct {
 	GlobalID [8]byte
 	Status   uint64
@@ -231,11 +253,11 @@ func (x *XUDP) Interrupt() {
 
 var XUDPManager struct {
 	sync.Mutex
-	Map map[[8]byte]*XUDP
+	Map map[xudpKey]*XUDP
 }
 
 func init() {
-	XUDPManager.Map = make(map[[8]byte]*XUDP)
+	XUDPManager.Map = make(map[xudpKey]*XUDP)
 	go func() {
 		for {
 			time.Sleep(time.Minute)

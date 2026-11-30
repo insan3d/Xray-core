@@ -12,6 +12,7 @@ import (
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/crypto"
+	activity "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/dice"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/geodata"
@@ -253,10 +254,12 @@ func (h *Handler) blackhole(ctx context.Context, input buf.Reader, output buf.Wr
 	rule.log(ctx, "target blocked by a finalrule: ", *dest, ", blackholing connection for ", delay)
 	defer common.Close(output)
 	done := make(chan struct{})
-	go func() { // a DispatchLink inbound's reader ignores Interrupt, so don't wait for this copy
+	if !activity.ActivityFromContext(ctx).Go(func() {
 		_ = buf.Copy(input, buf.Discard)
 		close(done)
-	}()
+	}) {
+		return context.Canceled
+	}
 	select {
 	case <-done:
 	case <-time.After(delay):
