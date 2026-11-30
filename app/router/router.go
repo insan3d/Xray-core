@@ -2,6 +2,8 @@ package router
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"maps"
 	"sync"
 	"sync/atomic"
@@ -28,6 +30,8 @@ type Router struct {
 	ohm        outbound.Manager
 	dispatcher routing.Dispatcher
 	mu         sync.Mutex
+	instance   string
+	revision   uint64
 }
 
 // Route is an implementation of routing.Route.
@@ -54,6 +58,10 @@ func (r *Router) Init(ctx context.Context, config *Config, d dns.Client, ohm out
 		r.script = script
 	}
 
+	var nonce [16]byte
+	rand.Read(nonce[:])
+	r.instance = hex.EncodeToString(nonce[:])
+	r.revision = 0
 	r.rules.Store(new([]*Rule))
 	r.balancers.Store(&map[string]*Balancer{})
 	return r.ReloadRules(config, false)
@@ -96,6 +104,36 @@ func (r *Router) ReloadRules(config *Config, shouldAppend bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	return r.reloadRulesLocked(context.Background(), config, shouldAppend)
+}
+
+// The caller holds mu from the expected-revision check through publication.
+func (r *Router) reloadRulesLocked(ctx context.Context, config *Config, shouldAppend bool) error {
+	oldRules := *r.rules.Load()
+	newRules, newBalancers, err := r.buildRules(config, shouldAppend)
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	r.balancers.Store(&newBalancers)
+	r.rules.Store(&newRules)
+	r.revision++
+	if !shouldAppend {
+		closeWebhooks(oldRules)
+	}
+	return nil
+}
+
+// Compiling predicates is fallible. Keep unpublished rules separate from live
+// state until every matcher and balancer has been built successfully.
+func (r *Router) buildRules(config *Config, shouldAppend bool) (_ []*Rule, _ map[string]*Balancer, err error) {
+	defer func() {
+		if recover() != nil {
+			err = errors.New("invalid routing predicate or balancer configuration")
+		}
+	}()
 	oldRules := *r.rules.Load()
 	oldBalancers := *r.balancers.Load()
 
@@ -112,11 +150,11 @@ func (r *Router) ReloadRules(config *Config, shouldAppend bool) error {
 
 	for _, rule := range config.BalancingRule {
 		if _, found := newBalancers[rule.Tag]; found {
-			return errors.New("duplicate balancer tag")
+			return nil, nil, errors.New("duplicate balancer tag")
 		}
 		balancer, err := rule.Build(r.ohm, r.dispatcher)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		balancer.InjectContext(r.ctx)
 		newBalancers[rule.Tag] = balancer
@@ -125,7 +163,7 @@ func (r *Router) ReloadRules(config *Config, shouldAppend bool) error {
 	for _, rule := range config.Rule {
 		cond, err := rule.BuildCondition()
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		rr := &Rule{
 			Condition: cond,
@@ -133,32 +171,27 @@ func (r *Router) ReloadRules(config *Config, shouldAppend bool) error {
 			RuleTag:   rule.GetRuleTag(),
 		}
 		if rr.RuleTag != "" && existTags[rr.RuleTag] {
-			return errors.New("duplicate ruleTag ", rr.RuleTag)
+			return nil, nil, errors.New("duplicate ruleTag ", rr.RuleTag)
 		}
 		existTags[rr.RuleTag] = true
 		if wh := rule.GetWebhook(); wh != nil {
 			notifier, err := NewWebhookNotifier(wh)
 			if err != nil {
-				return err
+				return nil, nil, err
 			}
 			rr.Webhook = notifier
 		}
 		if btag := rule.GetBalancingTag(); len(btag) > 0 {
 			brule, found := newBalancers[btag]
 			if !found {
-				return errors.New("balancer ", btag, " not found")
+				return nil, nil, errors.New("balancer ", btag, " not found")
 			}
 			rr.Balancer = brule
 		}
 		newRules = append(newRules, rr)
 	}
 
-	r.balancers.Store(&newBalancers)
-	r.rules.Store(&newRules)
-	if !shouldAppend {
-		closeWebhooks(oldRules)
-	}
-	return nil
+	return newRules, newBalancers, nil
 }
 
 // RemoveRule implements routing.Router.
@@ -181,6 +214,7 @@ func (r *Router) RemoveRule(tag string) error {
 		}
 	}
 	r.rules.Store(&newRules)
+	r.revision++
 	closeWebhooks(removed)
 	return nil
 }

@@ -26,6 +26,8 @@ const (
 	RoutingService_AddRule_FullMethodName                = "/xray.app.router.command.RoutingService/AddRule"
 	RoutingService_RemoveRule_FullMethodName             = "/xray.app.router.command.RoutingService/RemoveRule"
 	RoutingService_ListRule_FullMethodName               = "/xray.app.router.command.RoutingService/ListRule"
+	RoutingService_GetRulesState_FullMethodName          = "/xray.app.router.command.RoutingService/GetRulesState"
+	RoutingService_ReplaceRulesIfCurrent_FullMethodName  = "/xray.app.router.command.RoutingService/ReplaceRulesIfCurrent"
 )
 
 // RoutingServiceClient is the client API for RoutingService service.
@@ -39,6 +41,8 @@ type RoutingServiceClient interface {
 	AddRule(ctx context.Context, in *AddRuleRequest, opts ...grpc.CallOption) (*AddRuleResponse, error)
 	RemoveRule(ctx context.Context, in *RemoveRuleRequest, opts ...grpc.CallOption) (*RemoveRuleResponse, error)
 	ListRule(ctx context.Context, in *ListRuleRequest, opts ...grpc.CallOption) (*ListRuleResponse, error)
+	GetRulesState(ctx context.Context, in *GetRulesStateRequest, opts ...grpc.CallOption) (*RulesStateResponse, error)
+	ReplaceRulesIfCurrent(ctx context.Context, in *ReplaceRulesIfCurrentRequest, opts ...grpc.CallOption) (*RulesStateResponse, error)
 }
 
 type routingServiceClient struct {
@@ -128,6 +132,26 @@ func (c *routingServiceClient) ListRule(ctx context.Context, in *ListRuleRequest
 	return out, nil
 }
 
+func (c *routingServiceClient) GetRulesState(ctx context.Context, in *GetRulesStateRequest, opts ...grpc.CallOption) (*RulesStateResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RulesStateResponse)
+	err := c.cc.Invoke(ctx, RoutingService_GetRulesState_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *routingServiceClient) ReplaceRulesIfCurrent(ctx context.Context, in *ReplaceRulesIfCurrentRequest, opts ...grpc.CallOption) (*RulesStateResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RulesStateResponse)
+	err := c.cc.Invoke(ctx, RoutingService_ReplaceRulesIfCurrent_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // RoutingServiceServer is the server API for RoutingService service.
 // All implementations must embed UnimplementedRoutingServiceServer
 // for forward compatibility.
@@ -139,6 +163,8 @@ type RoutingServiceServer interface {
 	AddRule(context.Context, *AddRuleRequest) (*AddRuleResponse, error)
 	RemoveRule(context.Context, *RemoveRuleRequest) (*RemoveRuleResponse, error)
 	ListRule(context.Context, *ListRuleRequest) (*ListRuleResponse, error)
+	GetRulesState(context.Context, *GetRulesStateRequest) (*RulesStateResponse, error)
+	ReplaceRulesIfCurrent(context.Context, *ReplaceRulesIfCurrentRequest) (*RulesStateResponse, error)
 	mustEmbedUnimplementedRoutingServiceServer()
 }
 
@@ -169,6 +195,12 @@ func (UnimplementedRoutingServiceServer) RemoveRule(context.Context, *RemoveRule
 }
 func (UnimplementedRoutingServiceServer) ListRule(context.Context, *ListRuleRequest) (*ListRuleResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListRule not implemented")
+}
+func (UnimplementedRoutingServiceServer) GetRulesState(context.Context, *GetRulesStateRequest) (*RulesStateResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetRulesState not implemented")
+}
+func (UnimplementedRoutingServiceServer) ReplaceRulesIfCurrent(context.Context, *ReplaceRulesIfCurrentRequest) (*RulesStateResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReplaceRulesIfCurrent not implemented")
 }
 func (UnimplementedRoutingServiceServer) mustEmbedUnimplementedRoutingServiceServer() {}
 func (UnimplementedRoutingServiceServer) testEmbeddedByValue()                        {}
@@ -310,6 +342,42 @@ func _RoutingService_ListRule_Handler(srv interface{}, ctx context.Context, dec 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _RoutingService_GetRulesState_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetRulesStateRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RoutingServiceServer).GetRulesState(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RoutingService_GetRulesState_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RoutingServiceServer).GetRulesState(ctx, req.(*GetRulesStateRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _RoutingService_ReplaceRulesIfCurrent_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReplaceRulesIfCurrentRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RoutingServiceServer).ReplaceRulesIfCurrent(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RoutingService_ReplaceRulesIfCurrent_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RoutingServiceServer).ReplaceRulesIfCurrent(ctx, req.(*ReplaceRulesIfCurrentRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // RoutingService_ServiceDesc is the grpc.ServiceDesc for RoutingService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -340,6 +408,14 @@ var RoutingService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListRule",
 			Handler:    _RoutingService_ListRule_Handler,
+		},
+		{
+			MethodName: "GetRulesState",
+			Handler:    _RoutingService_GetRulesState_Handler,
+		},
+		{
+			MethodName: "ReplaceRulesIfCurrent",
+			Handler:    _RoutingService_ReplaceRulesIfCurrent_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

@@ -151,8 +151,11 @@ func (r *Router) GetPrincipleTarget(tag string) ([]string, error) {
 
 // SetOverrideTarget implements routing.BalancerOverrider
 func (r *Router) SetOverrideTarget(tag, target string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if b, ok := (*r.balancers.Load())[tag]; ok {
 		b.override.Put(target)
+		r.revision++
 		return nil
 	}
 	return errors.New("cannot find tag")
